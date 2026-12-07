@@ -1,3 +1,17 @@
+"""
+과제명: AI 에이전트 기반 1:1 맞춤 사주 상담 리포트 생성 서비스
+파일명: 23932216_AI_Agent_Service.py
+
+개요:
+- 구글 AI 스튜디오에서 구성한 사주 상담 에이전트 로직을 Python 환경으로 변환한 코드입니다.
+- 만세력 데이터와 사용자 고민을 입력받아 명리 상담 시스템 지침과 Pydantic JSON 스키마에 맞춰
+  4단계 맞춤 상담 리포트 및 마크다운 본문을 생성하고, 추가 질문에 답변합니다.
+
+실행 전 준비:
+- 패키지 설치: pip install google-genai python-dotenv pydantic
+- 환경 변수 설정: .env 또는 시스템 환경 변수에 GEMINI_API_KEY 등록
+"""
+
 import json
 import os
 import random
@@ -10,8 +24,10 @@ from google.genai import types
 from google.genai.errors import APIError
 from pydantic import BaseModel, Field
 
+# .env 파일에 정의된 환경 변수(GEMINI_API_KEY 등)를 불러옵니다.
 load_dotenv()
 
+# 사주 상담가 역할, 환각 방지 규칙, 쉬운 용어 해설 및 4단계 리포트 구조를 정의한 시스템 프롬프트입니다.
 SAJU_COUNSELOR_SYSTEM_INSTRUCTION = """
 # Role & Identity
 당신은 20년 이상의 풍부한 임상 경험을 갖춘 명리학 및 동양철학 전문가이자, 깊은 공감 능력으로 현대인의 고민에 현실적·긍정적 이정표를 제시하는 사주 상담가입니다.
@@ -44,6 +60,8 @@ SAJU_COUNSELOR_SYSTEM_INSTRUCTION = """
 
 
 class MyeongSikAndOhHaeng(BaseModel):
+    """2단계 섹션(명식 및 오행 기운 분석)의 구조화된 출력 스키마입니다."""
+
     dayMasterInsight: str = Field(
         description="일간과 월지 중심의 타고난 성향 설명 (전문 용어는 괄호나 비유로 쉽게 풀이, 시주 미상 시 가볍게 삼주 중심 언급)"
     )
@@ -56,6 +74,8 @@ class MyeongSikAndOhHaeng(BaseModel):
 
 
 class ConcernAnalysis(BaseModel):
+    """3단계 섹션(고민 분야 명리학적 풀이)의 구조화된 출력 스키마입니다."""
+
     flowInterpretation: str = Field(
         description="사용자의 고민 분야와 현재 대운·2026년 세운의 연결 해석"
     )
@@ -68,12 +88,16 @@ class ConcernAnalysis(BaseModel):
 
 
 class DailyPractice(BaseModel):
+    """일상 개운법(실천 팁) 한 항목의 스키마입니다."""
+
     title: str = Field(description="실천 개운법 제목")
     elementTag: str = Field(description="보완 오행 (예: 목(木) 기운 보충)")
     description: str = Field(description="일상에서 바로 실행할 수 있는 구체적 실천 방법")
 
 
 class RemediesAndAdvice(BaseModel):
+    """4단계 섹션(개운법 및 실천 조언)의 구조화된 출력 스키마입니다."""
+
     mindsetAndAction: str = Field(
         description="부족한 오행을 보완하거나 과한 기운을 순환시키는 전반적인 태도와 삶의 방향"
     )
@@ -86,6 +110,8 @@ class RemediesAndAdvice(BaseModel):
 
 
 class SajuReportSchema(BaseModel):
+    """전체 사주 상담 리포트의 최상위 JSON 출력 스키마입니다."""
+
     oneLineSummary: str = Field(
         description="1. 🌿 한 줄 요약: 사용자의 명식 기운과 고민을 관통하는 핵심 조언 한 문장"
     )
@@ -95,6 +121,14 @@ class SajuReportSchema(BaseModel):
 
 
 def get_ai_client() -> genai.Client:
+    """환경 변수에서 GEMINI_API_KEY를 읽어 Gemini API 클라이언트를 생성합니다.
+
+    Returns:
+        초기화된 `genai.Client` 인스턴스
+
+    Raises:
+        ValueError: `GEMINI_API_KEY` 환경 변수가 설정되지 않은 경우
+    """
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         raise ValueError(
@@ -107,6 +141,15 @@ def get_ai_client() -> genai.Client:
 
 
 def build_raw_markdown(concern_category: str, parsed: dict[str, Any]) -> str:
+    """파싱된 구조화 리포트 딕셔너리를 사람이 읽기 쉬운 마크다운 문자열로 조합합니다.
+
+    Args:
+        concern_category: 사용자가 선택한 상담 고민 분야 제목
+        parsed: `SajuReportSchema` 형태로 파싱된 리포트 데이터 딕셔너리
+
+    Returns:
+        4단계 목차와 실천 목록이 포함된 마크다운 텍스트
+    """
     takeaways = "\n".join(f"- {t}" for t in parsed["myeongSikAndOhHaeng"]["keyTakeaways"])
     strategies = "\n".join(f"- {s}" for s in parsed["concernAnalysis"]["strategicPoints"])
     practices = "\n".join(
@@ -144,6 +187,7 @@ def build_raw_markdown(concern_category: str, parsed: dict[str, Any]) -> str:
 
 
 def _is_transient_error(err: Exception) -> bool:
+    """일시적 네트워크 지연이나 서버 과부하(429, 503 등) 오류인지 판별합니다."""
     if isinstance(err, APIError):
         if err.code in (429, 500, 502, 503, 504):
             return True
@@ -170,6 +214,22 @@ def generate_with_resilience(
     response_mime_type: str | None = None,
     response_schema: Any | None = None,
 ) -> types.GenerateContentResponse:
+    """재시도(백오프) 및 폴백 모델을 적용해 Gemini 콘텐츠 생성을 호출합니다.
+
+    기본 모델(`gemini-2.5-flash`)에서 일시적 오류가 반복될 경우 경량 모델(`gemini-2.5-flash-lite`)로
+    한 번 더 폴백 호출을 시도하여 응답 안정성을 높입니다.
+
+    Args:
+        client: Gemini API 클라이언트
+        contents: 모델에 전달할 입력 프롬프트 문자열
+        system_instruction: 상담가 역할 및 규칙을 담은 시스템 지침
+        thinking_budget: 사고 토큰 예산 (None이면 기본값 사용)
+        response_mime_type: 출력 MIME 타입 (예: 'application/json')
+        response_schema: 구조화 출력 검증용 스키마 클래스 또는 dict
+
+    Returns:
+        Gemini `GenerateContentResponse` 객체
+    """
     delays_sec = [0.0, 0.5, 1.2]
     last_error: Exception | None = None
 
@@ -185,6 +245,7 @@ def generate_with_resilience(
 
     config = types.GenerateContentConfig(**config_kwargs)
 
+    # 일시적 오류 발생 시 지연을 두고 재시도합니다.
     for delay in delays_sec:
         if delay > 0:
             time.sleep(delay + random.uniform(0, 0.2))
@@ -199,6 +260,7 @@ def generate_with_resilience(
             if not _is_transient_error(err):
                 raise
 
+    # 기본 모델 호출이 계속 실패하면 폴백 모델로 대체 실행합니다.
     time.sleep(0.35)
     fallback_config = types.GenerateContentConfig(
         system_instruction=system_instruction,
@@ -222,6 +284,22 @@ def interpret_saju(
     concern_detail: str | None = None,
     birth_time_unknown: bool = False,
 ) -> dict[str, Any]:
+    """만세력 요약과 사용자 고민을 바탕으로 구조화된 1:1 사주 상담 리포트를 생성합니다.
+
+    Args:
+        manseryeok_summary: 사주팔자, 오행 비율, 대운·세운 등 만세력 분석 문자열
+        user_name: 내담자 호칭 또는 성함
+        concern_category: 상담 고민 분야 (예: 진로 및 방향성, 올해 전체 운세)
+        concern_detail: 구체적인 고민 내용
+        birth_time_unknown: 태어난 시(時주) 미상 여부 (True면 삼주 중심 해석)
+
+    Returns:
+        각 섹션별 해석과 출력용 마크다운(`rawMarkdown`)을 담은 딕셔너리
+
+    Raises:
+        ValueError: 만세력 분석 데이터가 비어 있는 경우
+        RuntimeError: 모델 응답 텍스트가 비어 있는 경우
+    """
     if not manseryeok_summary or not manseryeok_summary.strip():
         raise ValueError("만세력 분석 데이터가 전달되지 않았습니다.")
 
@@ -291,6 +369,21 @@ def ask_followup(
     user_name: str = "내담자",
     previous_report_summary: str = "",
 ) -> str:
+    """기존 만세력 데이터와 앞선 상담 요약을 바탕으로 내담자의 추가 질문에 답변합니다.
+
+    Args:
+        manseryeok_summary: 만세력 분석 데이터 문자열
+        question: 내담자의 추가 질문
+        user_name: 내담자 호칭 또는 성함
+        previous_report_summary: 직전 상담 리포트의 핵심 요약 문자열
+
+    Returns:
+        상담가 톤앤매너로 작성된 추가 질문 답변 문자열
+
+    Raises:
+        ValueError: 만세력 정보 또는 질문 내용이 비어 있는 경우
+        RuntimeError: 모델 답변이 비어 있는 경우
+    """
     if not manseryeok_summary or not question or not question.strip():
         raise ValueError("질문 내용과 만세력 정보가 필요합니다.")
 
@@ -325,6 +418,7 @@ def ask_followup(
 
 
 if __name__ == "__main__":
+    # 직접 실행 시 동작을 확인하기 위한 샘플 만세력 데이터 및 테스트 시나리오입니다.
     sample_manseryeok = (
         "사주팔자: 병오년 경자월 갑진일 시주미상 | 일간: 갑목(甲木) | "
         "오행 비율: 목 20%, 화 25%, 토 15%, 금 15%, 수 25% | "
